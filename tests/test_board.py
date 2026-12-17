@@ -60,7 +60,8 @@ def test_uart_pins(sp601):
 
 def test_no_duplicate_pins(sp601):
     pins = pin_map(sp601)  # raises on duplicates
-    assert len(pins) == 2 + 1 + 2 + 4 + 4 + 5 + 4
+    seg7 = 8 + 4 + 4 * 8  # FMC-LPC daughter board: scanned 4-digit + four static digits
+    assert len(pins) == 2 + 1 + 2 + 4 + 4 + 5 + 4 + seg7
 
 
 def test_unknown_board():

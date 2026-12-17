@@ -210,6 +210,7 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if length > limit:
             raise ValueError(f"request too large (max {limit // (1024 * 1024)} MB)")
+        self._body_read = True
         return json.loads(self.rfile.read(length) or b"{}")
 
     # ---- GET ----------------------------------------------------------------
@@ -279,6 +280,7 @@ class _Handler(BaseHTTPRequestHandler):
         last_pins: dict[str, int] | None = None
         last_engine = None
         last_wave = None
+        last_seg7 = None
         last_sent = 0.0
         uart_seq: dict[str, int] = {}  # bytes already streamed, per UART of the current engine
         try:
@@ -298,14 +300,16 @@ class _Handler(BaseHTTPRequestHandler):
                 if uart_rx:
                     snap["uart_rx"] = uart_rx
                 now = time.monotonic()
-                wave = snap.get("wave")
+                wave, seg7 = snap.get("wave"), snap.get("seg7")
                 if (snap["pins"] != last_pins or id(engine) != last_engine or uart_rx
-                        or wave != last_wave or now - last_sent >= _SSE_HEARTBEAT_S):
+                        or wave != last_wave or seg7 != last_seg7
+                        or now - last_sent >= _SSE_HEARTBEAT_S):
                     self.wfile.write(f"data: {json.dumps(snap)}\n\n".encode())
                     self.wfile.flush()
                     last_pins = snap["pins"]
                     last_engine = id(engine)
                     last_wave = wave
+                    last_seg7 = seg7
                     last_sent = now
                 time.sleep(_SSE_INTERVAL_S)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -313,6 +317,21 @@ class _Handler(BaseHTTPRequestHandler):
 
     # ---- POST ---------------------------------------------------------------
     def do_POST(self) -> None:
+        self._body_read = False
+        self._dispatch_post()
+        # A handler that ignores its body (e.g. /api/demo) would leave it in the stream, where
+        # it would be read as the start of the next request on this keep-alive connection.
+        if not self._body_read and not self.close_connection:
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if 0 <= length <= 64 * 1024:
+                self.rfile.read(length)
+            else:
+                self.close_connection = True
+
+    def _dispatch_post(self) -> None:
         if not self._host_ok() or not self._token_ok():
             return
         if self.path == "/api/pin":

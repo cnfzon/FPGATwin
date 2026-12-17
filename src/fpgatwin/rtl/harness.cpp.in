@@ -14,7 +14,8 @@
 // On start: "\x1eR".  On $finish: "\x1eF <time_ps>" then exit.
 // Before "O"/"F", each UART with news prints "\x1eU <uart> <framing_errors> <hex|->" with the
 // bytes the design transmitted since the last report. A recording that reaches its length
-// during "r" ends with "\x1eW done <start_ps> <end_ps>", also printed before "O".
+// during "r" ends with "\x1eW done <start_ps> <end_ps>", also printed before "O". With 7-segment
+// displays, "\x1eS <hex>" (one byte per digit segment: lit share 0..255) also precedes "O".
 //
 // UART model (the board's USB-UART bridge): both directions run on simulation time. The TX
 // decoder watches the design's TX bit after every evaluation, waits for a falling edge (start
@@ -35,6 +36,63 @@
 #endif
 
 double sc_time_stamp() { return 0; }  // legacy hook still referenced by verilated.cpp
+
+// ---- fast evaluation ---------------------------------------------------------------------
+// top->eval() wraps the scheduling regions in per-call bookkeeping (a mutex in the garbage
+// deleter, the thread message queue) that costs ~3x the evaluation of a small design. On the
+// clock-edge hot path we run the same region loop as VerilatedEvalLoop::evalImpl directly.
+// The build enables this only after checking the generated model has exactly these entry
+// points and no work in evalBegin/evalEnd besides that bookkeeping (no classes, no threads).
+// A loop that will not settle falls back to top->eval(), which reports it the usual way.
+#define FPGATWIN_FAST_EVAL @FAST_EVAL@
+#if FPGATWIN_FAST_EVAL
+#include "@CLASS@___024root.h"
+void @CLASS@___024root___eval_sample(@CLASS@___024root* vlSelf);
+bool @CLASS@___024root___eval_ico(@CLASS@___024root* vlSelf, CData firstIteration);
+bool @CLASS@___024root___eval_act(@CLASS@___024root* vlSelf);
+bool @CLASS@___024root___eval_inact(@CLASS@___024root* vlSelf);
+bool @CLASS@___024root___eval_nba(@CLASS@___024root* vlSelf);
+bool @CLASS@___024root___eval_obs(@CLASS@___024root* vlSelf);
+bool @CLASS@___024root___eval_react(@CLASS@___024root* vlSelf);
+void @CLASS@___024root___eval_postponed(@CLASS@___024root* vlSelf);
+
+static bool fast_eval_regions(@CLASS@___024root* r) {
+    const unsigned limit = 10000;  // Verilator's default --converge-limit
+    @CLASS@___024root___eval_sample(r);
+    unsigned n = 0;
+    for (bool first = true; @CLASS@___024root___eval_ico(r, first); first = false)
+        if (++n > limit) return false;
+    unsigned react = 0, obs = 0, nba = 0, inact = 0, act = 0;
+    do {
+        if (++react > limit) return false;
+        do {
+            if (++obs > limit) return false;
+            do {
+                if (++nba > limit) return false;
+                do {
+                    if (++inact > limit) return false;
+                    act = 0;
+                    do {
+                        if (++act > limit) return false;
+                    } while (@CLASS@___024root___eval_act(r));
+                } while (@CLASS@___024root___eval_inact(r));
+                inact = 0;
+            } while (@CLASS@___024root___eval_nba(r));
+            nba = 0;
+        } while (@CLASS@___024root___eval_obs(r));
+        obs = 0;
+    } while (@CLASS@___024root___eval_react(r));
+    @CLASS@___024root___eval_postponed(r);
+    return true;
+}
+#endif
+
+static inline void fast_eval(@CLASS@* top) {
+#if FPGATWIN_FAST_EVAL
+    if (fast_eval_regions(top->rootp)) return;
+#endif
+    top->eval();
+}
 
 typedef unsigned __int128 u128;
 static const uint64_t PS = 1000000000000ULL;
@@ -221,6 +279,78 @@ static int hexval(char c) {
     return -1;
 }
 
+// ---- 7-segment displays ------------------------------------------------------------------
+// One slot per (display, digit, segment). A slot is lit while its segment pin and its digit's
+// scan line are both active. Lit time is accumulated only when one of the involved output
+// ports changes, so a multiplexed display shows its real duty cycle (brightness/flicker).
+
+struct Seg7Slot {
+    int sv, sb;      // segment: index into seg7_val, bit; sv < 0 = not connected (never lit)
+    int dv, db;      // scan line: index into seg7_val, bit; -1 = static digit, -2 = never
+    int sah, dah;    // active-high flags
+};
+static const int nseg7 = @NSEG7SLOTS@;
+static const int nseg7v = @NSEG7PORTS@;
+static Seg7Slot seg7[@NSEG7SLOTS@ + 1] = {@SEG7_SLOTS@};
+static uint64_t seg7_val[@NSEG7PORTS@ + 1];
+static bool seg7_known = false;
+static uint8_t seg7_on[@NSEG7SLOTS@ + 1];
+static uint64_t seg7_acc[@NSEG7SLOTS@ + 1];
+static uint64_t seg7_since = 0, seg7_wstart = 0;
+
+static void seg7_read(@CLASS@* top, uint64_t* v) {
+    (void)top; (void)v;
+@SEG7_READS@
+}
+
+static void seg7_flush(uint64_t now) {
+    uint64_t dt = now - seg7_since;
+    if (dt)
+        for (int i = 0; i < nseg7; ++i)
+            if (seg7_on[i]) seg7_acc[i] += dt;
+    seg7_since = now;
+}
+
+static void seg7_poll(@CLASS@* top, uint64_t now) {
+    if (!nseg7) return;
+    uint64_t v[@NSEG7PORTS@ + 1];
+    seg7_read(top, v);
+    if (seg7_known) {
+        bool same = true;
+        for (int j = 0; j < nseg7v; ++j)
+            if (v[j] != seg7_val[j]) { same = false; break; }
+        if (same) return;
+    }
+    seg7_flush(now);
+    seg7_known = true;
+    for (int j = 0; j < nseg7v; ++j) seg7_val[j] = v[j];
+    for (int i = 0; i < nseg7; ++i) {
+        const Seg7Slot& s = seg7[i];
+        int seg = s.sv >= 0 && (int)((v[s.sv] >> s.sb) & 1) == s.sah;
+        int dig = s.dv == -1 ? 1 : s.dv < 0 ? 0 : (int)((v[s.dv] >> s.db) & 1) == s.dah;
+        seg7_on[i] = (uint8_t)(seg && dig);
+    }
+}
+
+// "\x1eS <hex byte per slot>": share of the time since the last report each slot was lit.
+static void seg7_report(uint64_t now) {
+    if (!nseg7) return;
+    static const char hex[] = "0123456789abcdef";
+    seg7_flush(now);
+    uint64_t window = now - seg7_wstart;
+    std::string h;
+    h.reserve(2 * nseg7);
+    for (int i = 0; i < nseg7; ++i) {
+        uint64_t b = window ? seg7_acc[i] * 255 / window : (seg7_on[i] ? 255 : 0);
+        if (b > 255) b = 255;
+        h.push_back(hex[b >> 4]);
+        h.push_back(hex[b & 15]);
+        seg7_acc[i] = 0;
+    }
+    seg7_wstart = now;
+    std::printf("\x1eS %s\n", h.c_str());
+}
+
 // ---- waveform recording ------------------------------------------------------------------
 
 struct Wave {
@@ -302,6 +432,7 @@ int main(int argc, char** argv) {
         if (uarts[i].rx_port >= 0) rx_level(top.get(), uarts[i], 1);  // idle high
     }
     top->eval();
+    seg7_poll(top.get(), now);
     for (int i = 0; i < nuarts; ++i) tx_watch(top.get(), uarts[i], now);
     std::printf("\x1eR\n");
     std::fflush(stdout);
@@ -315,6 +446,7 @@ int main(int argc, char** argv) {
             if (std::sscanf(line + 1, "%d %llx", &port, &v) == 2) {
                 set_input(top.get(), port, (uint64_t)v);
                 top->eval();
+                seg7_poll(top.get(), now);
                 wave_dump(now);
             }
         } else if (line[0] == 'w') {
@@ -344,6 +476,7 @@ int main(int argc, char** argv) {
                 }
                 rx_start(top.get(), uarts[n], now);
                 top->eval();
+                seg7_poll(top.get(), now);
                 wave_dump(now);
                 tx_watch(top.get(), uarts[n], now);
             }
@@ -371,7 +504,9 @@ int main(int argc, char** argv) {
                         drive_clock(top.get(), i, c.level ^ (c.inverted ? 1 : 0));
                     }
                 }
-                top->eval();
+                if (wave.on) top->eval();  // keeps the trace's activity flag up to date
+                else fast_eval(top.get());
+                seg7_poll(top.get(), now);
                 if (wave.on) {
                     wave_dump(now);
                     if (now >= wave.end) wave_stop(now);
@@ -388,6 +523,7 @@ int main(int argc, char** argv) {
             }
             now = target;
             ctx->time(now);
+            seg7_report(now);
             print_outputs(top.get(), now);
         }
     }

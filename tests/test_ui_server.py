@@ -123,6 +123,24 @@ def test_rejected_post_does_not_poison_keepalive(server):
     assert data.count(b"HTTP/1.") == 1  # the leftover body was never parsed as a request
 
 
+def test_ignored_body_does_not_poison_keepalive(server):
+    """/api/demo ignores its JSON body; the next request on the connection must still parse."""
+    import socket
+
+    host, port = server.server_address[:2]
+    hp = b"%s:%d" % (host.encode(), port)
+    post = (b"POST /api/demo HTTP/1.1\r\nHost: " + hp + b"\r\nX-FPGATwin-Token: "
+            + server.token.encode() + b"\r\nContent-Type: application/json\r\n"
+            b"Content-Length: 2\r\n\r\n{}")
+    get = b"GET /api/board HTTP/1.1\r\nHost: " + hp + b"\r\nConnection: close\r\n\r\n"
+    with socket.create_connection((host, port), timeout=10) as s:
+        s.sendall(post + get)
+        data = b""
+        while chunk := s.recv(65536):
+            data += chunk
+    assert data.count(b"HTTP/1.1 200") == 2, data[:300]
+
+
 def test_bad_host_rejected(server):
     """DNS rebinding: a page on evil.example resolving to 127.0.0.1 sends Host: evil.example."""
     for method in ("GET", "POST"):

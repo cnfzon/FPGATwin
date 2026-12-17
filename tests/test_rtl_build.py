@@ -196,6 +196,58 @@ def test_display_and_finish(tmp_path):
         eng.close()
 
 
+def test_fast_eval_is_used_and_guarded(built, tmp_path):
+    """The harness skips top->eval()'s bookkeeping only for models it has checked."""
+    from fpgatwin.rtl.build import PREFIX, _fast_eval_ok
+
+    assert "#define FPGATWIN_FAST_EVAL 1" in (built.build_dir / "harness.cpp").read_text(encoding="utf-8")
+    obj = tmp_path / "obj"
+    shutil.copytree(built.build_dir / "obj", obj)
+    assert _fast_eval_ok(obj)
+    model = obj / f"{PREFIX}.cpp"
+    text = model.read_text(encoding="utf-8")
+    # work in evalBegin that fast_eval would skip (e.g. a newer Verilator) -> plain eval()
+    model.write_text(text.replace("vlSymsp->__Vm_deleter.deleteAll();",
+                                  "vlSymsp->__Vm_deleter.deleteAll();\n    extra();"),
+                     encoding="utf-8")
+    assert not _fast_eval_ok(obj)
+    model.write_text(text.replace("___eval_nba(", "___eval_nba2("), encoding="utf-8")
+    assert not _fast_eval_ok(obj)
+    model.write_text(text, encoding="utf-8")
+    (obj / f"{PREFIX}__Extra.cpp").write_text("class VlClassRef;\n", encoding="utf-8")
+    assert not _fast_eval_ok(obj)  # SV classes need the deleter
+
+
+def test_combinational_loop_is_reported(tmp_path):
+    """A loop that never settles on the fast path still ends with Verilator's own error."""
+    from fpgatwin.rtl.build import build
+    from fpgatwin.rtl.engine import VerilatorEngine
+
+    v = tmp_path / "osc.v"
+    v.write_text(
+        "module osc(input wire clk, output wire led);\n"
+        "  reg en = 0;\n"
+        "  always @(posedge clk) en <= 1;\n"
+        "  wire a;\n"
+        "  assign a = en ? ~a : 1'b0;\n"
+        "  assign led = a;\n"
+        "endmodule\n",
+        encoding="utf-8",
+    )
+    ucf = tmp_path / "osc.ucf"
+    ucf.write_text('NET "clk" LOC = "V10";\nNET "led" LOC = "E13";\n', encoding="utf-8")
+    board = load_board("xilinx_sp601")
+    eng = VerilatorEngine(board, build(board, [v], ucf, toolchain=TOOLCHAIN), echo_console=False)
+    try:
+        assert eng.status == "running", eng.message
+        eng.advance_ps(PS // 1000)
+        snap = eng.snapshot()
+        assert snap["status"] != "running"
+        assert "converge" in (snap["message"] + "\n".join(eng.console)).lower()
+    finally:
+        eng.close()
+
+
 def test_cache_tracks_unlisted_submodules(tmp_path):
     """Editing a submodule that Verilator finds via -I must invalidate the cached build."""
     from fpgatwin.rtl.build import build

@@ -28,7 +28,7 @@ def _cmd_board_show(args: argparse.Namespace) -> int:
         freq_str = f"{freq / 1e6:g} MHz" if freq else "external"
         print(f"  clock  {clk['name']:16s} {freq_str:>10s}  pins={clk['pins']}")
     for per in board.get("peripherals", []):
-        count = len(per.get("items", [])) or 1
+        count = len(per.get("items", [])) or len(per.get("digits", [])) or 1
         print(f"  {per['type']:16s} {per['id']:16s} x{count}")
     return 0
 

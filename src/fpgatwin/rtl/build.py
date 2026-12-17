@@ -40,7 +40,7 @@ _VERILATOR_FLAGS = ["--trace"] if _TRACE else []
 # changing it rebuilds instead of silently reusing old binaries.
 _MODEL_OPT = ["-O2"]
 # Bump when the build commands change in a way the other key parts do not capture.
-_BUILD_RECIPE = "3"
+_BUILD_RECIPE = "5"
 
 
 class BuildError(RuntimeError):
@@ -180,7 +180,51 @@ def _runtime_objects(tc: Toolchain, names: list[str]) -> list[Path]:
     return objs
 
 
-def _gen_harness(mapping: Mapping, header: str) -> str:
+_REGIONS = ("sample", "ico", "act", "inact", "nba", "obs", "react", "postponed")
+
+
+def _fast_eval_ok(obj: Path) -> bool:
+    """Whether the harness may run the model's scheduling regions without top->eval().
+
+    Checks that the generated model matches what the harness's fast_eval assumes (see
+    harness.cpp.in), so a different Verilator version falls back to plain eval().
+    """
+    try:
+        model = (obj / f"{PREFIX}.cpp").read_text(encoding="utf-8", errors="replace")
+        sources = [f.read_text(encoding="utf-8", errors="replace") for f in obj.glob("*.cpp")
+                   if f.name != f"{PREFIX}.cpp"]
+        syms = (obj / f"{PREFIX}__Syms.h").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    root = f"{PREFIX}___024root"
+    for region in _REGIONS:
+        ret = "void" if region in ("sample", "postponed") else "bool"
+        arg = r",\s*::CData/\*0:0\*/\s*firstIteration" if region == "ico" else ""
+        if not re.search(rf"^{ret} {root}___eval_{region}\({root}\* vlSelf{arg}\);$", model, re.MULTILINE):
+            return False
+    begin = re.search(rf"void {PREFIX}::evalBegin\(\) \{{(.*?)\n\}}", model, re.DOTALL)
+    end = re.search(rf"void {PREFIX}::evalEnd\(\) \{{(.*?)\n\}}", model, re.DOTALL)
+    if not begin or not end:
+        return False
+
+    def statements(body: str) -> list[str]:
+        body = re.sub(r"#ifdef VL_DEBUG.*?#endif[^\n]*", "", body, flags=re.DOTALL)
+        body = re.sub(r"//[^\n]*", "", body)
+        return [x.strip() for x in body.split(";") if x.strip()]
+
+    if statements(begin.group(1)) != ["vlSymsp->__Vm_activity = true",
+                                      "vlSymsp->__Vm_deleter.deleteAll()"]:
+        return False
+    if statements(end.group(1)) != ["Verilated::endOfEval(vlSymsp->__Vm_evalMsgQp)"]:
+        return False
+    # SV class objects are freed by the deleter, worker threads report through the message
+    # queue: both need the bookkeeping fast_eval skips
+    return "VlThreadPool" not in syms and not any(
+        "VlClass" in src or "__Vm_deleter" in src for src in sources
+    )
+
+
+def _gen_harness(mapping: Mapping, header: str, fast_eval: bool = False) -> str:
     ports = mapping.ports
     clock_cases = "\n".join(
         f"        case {i}: top->{ports[c.port].name} = value; break;"
@@ -212,9 +256,31 @@ def _gen_harness(mapping: Mapping, header: str) -> str:
         f" uarts[{i}].rx_port = {u.rx[0] if u.rx else -1}; uarts[{i}].rx_bit = {u.rx[1] if u.rx else 0};"
         for i, u in enumerate(mapping.uarts)
     )
+    # 7-segment slots: (display, digit, segment) in mapping order; ports are read into seg7_val
+    seg7_ports: list[int] = []
+
+    def seg7_ref(ref: tuple[int, int] | None, missing: int) -> tuple[int, int]:
+        if ref is None:
+            return missing, 0
+        if ref[0] not in seg7_ports:
+            seg7_ports.append(ref[0])
+        return seg7_ports.index(ref[0]), ref[1]
+
+    seg7_slots = []
+    for disp in mapping.seg7:
+        for k, digit in enumerate(disp.segs):
+            dv, db = seg7_ref(disp.sel[k], -2) if disp.scanned else (-1, 0)
+            for ref in digit:
+                sv, sb = seg7_ref(ref, -1)
+                seg7_slots.append(f"{{{sv}, {sb}, {dv}, {db}, {int(disp.segment_active_high)}, "
+                                  f"{int(disp.digit_active_high)}}}")
+    seg7_reads = "\n".join(
+        f"    v[{j}] = (uint64_t)top->{ports[pi].name};" for j, pi in enumerate(seg7_ports)
+    )
     tpl = resources.files("fpgatwin.rtl").joinpath("harness.cpp.in").read_text(encoding="utf-8")
     return (
         tpl.replace("@HEADER@", header)
+        .replace("@FAST_EVAL@", str(int(fast_eval)))
         .replace("@CLASS@", PREFIX)
         .replace("@NCLOCKS@", str(len(mapping.clocks)))
         .replace("@CLOCK_CASES@", clock_cases)
@@ -225,6 +291,10 @@ def _gen_harness(mapping: Mapping, header: str) -> str:
         .replace("@OUTPUT_READS@", output_reads)
         .replace("@NUARTS@", str(len(mapping.uarts)))
         .replace("@UART_INIT@", uart_init)
+        .replace("@NSEG7SLOTS@", str(len(seg7_slots)))
+        .replace("@NSEG7PORTS@", str(len(seg7_ports)))
+        .replace("@SEG7_SLOTS@", ", ".join(seg7_slots))
+        .replace("@SEG7_READS@", seg7_reads)
     )
 
 
@@ -300,7 +370,7 @@ def build(
         return BuildResult(exe, mapping, name, bdir, cached=True)
 
     # 3. harness + compile
-    (bdir / "harness.cpp").write_text(_gen_harness(mapping, f"{PREFIX}.h"), encoding="utf-8")
+    (bdir / "harness.cpp").write_text(_gen_harness(mapping, f"{PREFIX}.h", _fast_eval_ok(obj)), encoding="utf-8")
     classes = _classes((obj / f"{PREFIX}_classes.mk").read_text(encoding="utf-8"))
     model_srcs = [
         obj / f"{c}.cpp"
