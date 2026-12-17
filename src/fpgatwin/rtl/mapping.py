@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from fpgatwin.board import SEGMENTS, seven_segment_displays, seven_segment_pins
 from fpgatwin.constraints.ucf import UcfResult
 from fpgatwin.rtl.ports import Port
 
@@ -35,6 +36,19 @@ class UartMap:
 
 
 @dataclass
+class Seg7Map:
+    id: str  # peripheral id in board.yaml, e.g. "seg7_scan"
+    label: str
+    scanned: bool  # digits share segments and are selected by scan lines
+    segment_active_high: bool
+    digit_active_high: bool
+    digit_labels: list[str]
+    segs: list[list[tuple[int, int] | None]]  # [digit][segment a..dp] -> (port, bit)
+    sel: list[tuple[int, int] | None]  # [digit] -> (port, bit) of its scan line
+    pins: list[str] = field(default_factory=list)
+
+
+@dataclass
 class Mapping:
     ports: list[Port]
     clocks: list[ClockDrive] = field(default_factory=list)
@@ -42,6 +56,7 @@ class Mapping:
     outputs: list[BitMap] = field(default_factory=list)  # RTL output bit -> board output pin
     tie_high: list[tuple[int, int]] = field(default_factory=list)  # (port, bit) pulled up
     uarts: list[UartMap] = field(default_factory=list)
+    seg7: list[Seg7Map] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)  # human-readable mapping lines
@@ -49,7 +64,8 @@ class Mapping:
     @property
     def connected_pins(self) -> list[str]:
         return sorted({b.pin for b in self.inputs} | {b.pin for b in self.outputs}
-                      | {p for u in self.uarts for p in u.pins})
+                      | {p for u in self.uarts for p in u.pins}
+                      | {p for d in self.seg7 for p in d.pins})
 
 
 def _board_pins(board: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -70,6 +86,19 @@ def _board_pins(board: dict[str, Any]) -> dict[str, dict[str, Any]]:
         for role, pin in per.get("pins", {}).items():
             pkind = uart_roles.get(role, "other") if per["type"] == "uart" else "other"
             pins[pin] = {"kind": pkind, "label": f"{per['id']}.{role}", "periph": per}
+    for di, disp in enumerate(seven_segment_displays(board)):
+        labels = seven_segment_pins(disp)
+        for k, d in enumerate(disp["digits"]):
+            if d["select"]:
+                pins[d["select"]] = {"kind": "seg7_dig", "label": labels[d["select"]],
+                                     "display": di, "digit": k}
+            for seg, pin in d["segments"].items():
+                if not pin:
+                    continue
+                info = pins.setdefault(pin, {"kind": "seg7_seg", "label": labels[pin],
+                                             "display": di, "seg": SEGMENTS.index(seg),
+                                             "digits": []})
+                info["digits"].append(k)  # a scanned display's segment pin feeds every digit
     return pins
 
 
@@ -80,6 +109,10 @@ def build_mapping(board: dict[str, Any], ports: list[Port], ucf: UcfResult) -> M
     constraints = ucf.by_port_bit()
     used_nets: set[str] = set()
     uarts: dict[str, UartMap] = {}
+    seg7 = [Seg7Map(d["id"], d["label"], d["scanned"], d["segment_active_high"],
+                    d["digit_active_high"], [g["label"] for g in d["digits"]],
+                    [[None] * len(SEGMENTS) for _ in d["digits"]], [None] * len(d["digits"]))
+            for d in seven_segment_displays(board)]
 
     def uart(info: dict[str, Any]) -> UartMap:
         per = info["periph"]
@@ -140,6 +173,17 @@ def build_mapping(board: dict[str, Any], ports: list[Port], ucf: UcfResult) -> M
             elif port.direction == "out" and info["kind"] == "output":
                 mp.outputs.append(BitMap(pi, bit, nc.loc, info["active_high"]))
                 mp.notes.append(f"{hdl:24s} -> {nc.loc:4s} {info['label']}")
+            elif port.direction == "out" and info["kind"] == "seg7_seg":
+                disp = seg7[info["display"]]
+                for k in info["digits"]:
+                    disp.segs[k][info["seg"]] = (pi, bit)
+                disp.pins.append(nc.loc)
+                mp.notes.append(f"{hdl:24s} -> {nc.loc:4s} {info['label']} (7-segment)")
+            elif port.direction == "out" and info["kind"] == "seg7_dig":
+                disp = seg7[info["display"]]
+                disp.sel[info["digit"]] = (pi, bit)
+                disp.pins.append(nc.loc)
+                mp.notes.append(f"{hdl:24s} -> {nc.loc:4s} {info['label']} (7-segment scan line)")
             elif port.direction == "out" and info["kind"] == "uart_tx":
                 u = uart(info)
                 u.tx = (pi, bit)
@@ -162,6 +206,7 @@ def build_mapping(board: dict[str, Any], ports: list[Port], ucf: UcfResult) -> M
                                    "is not simulated yet")
 
     mp.uarts = [u for u in uarts.values() if u.tx or u.rx]
+    mp.seg7 = [d for d in seg7 if any(b for digit in d.segs for b in digit)]
     for net, nc in ucf.nets.items():
         if net not in used_nets and nc.loc:
             mp.warnings.append(f"UCF net '{net}' ({nc.loc}) has no matching port in the RTL")

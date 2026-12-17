@@ -179,6 +179,24 @@ code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-siz
 .led-label, .ctl-label { font-size: 12px; text-align: center; color: var(--muted); line-height: 1.3; }
 .pin { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--muted); }
 
+/* ---- 7-segment displays ---- */
+.seg7 { display: flex; flex-wrap: wrap; gap: 18px 28px; }
+.seg7-disp { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.seg7-title { font-size: 12px; color: var(--muted); }
+.seg7-panel {
+  display: flex; gap: 6px; padding: 10px 12px; border-radius: 8px;
+  background: #15120f; border: 1px solid #000; width: max-content; max-width: 100%;
+}
+.seg7-digit { width: 40px; height: 54px; display: block; }
+.seg7-digit .seg {
+  --l: 0;
+  fill: color-mix(in srgb, #ff3b2f calc(var(--l) * 100%), #3a2420);
+}
+.seg7-digit .seg.lit { filter: drop-shadow(0 0 2px rgb(255 59 47 / 70%)); }
+.seg7-labels { display: flex; gap: 6px; padding: 0 12px; font-size: 11px; color: var(--muted); }
+.seg7-labels > span { width: 40px; text-align: center; line-height: 1.3; }
+.seg7-pins { padding: 0 12px; }
+
 /* ---- DIP switches ---- */
 .switch {
   display: flex; flex-direction: column; align-items: center; gap: 6px; width: 92px;
@@ -250,6 +268,20 @@ code { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-siz
 .uart-send { display: flex; gap: 8px; margin-top: 8px; }
 .uart-send input { flex: 1; min-width: 0; font-family: ui-monospace, Consolas, monospace; }
 .uart-note { margin: 8px 0 0; }
+
+/* ---- waveform capture ---- */
+.wave-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.wave-bar label { display: inline-flex; align-items: center; gap: 6px; }
+.wave-bar select {
+  font: inherit; font-size: 14px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px;
+}
+.wave-progress { width: 100%; height: 8px; margin-top: 10px; accent-color: var(--accent); }
+.wave-status { font-size: 13px; margin-top: 8px; overflow-wrap: anywhere; }
+.wave-status:empty { display: none; }
+.wave-status.err { color: var(--warn-text); }
+#wave-download { margin-top: 8px; }
+.wave-note { display: block; margin: 10px 0 0; font-size: 12px; line-height: 1.45; }
 
 .foot { padding: 0 20px 20px; font-size: 12px; }
 

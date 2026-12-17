@@ -2,8 +2,10 @@
 # 腳位為公開的硬體事實資料，依官方 SP601 Hardware User Guide (UG518 v1.4) 重新整理。
 # 本專案與 AMD / Xilinx 無關。
 #
+# 七段顯示器不在 SP601 板上：接在 FMC-LPC (J1) 的自製擴充子板，腳位見檔案最後。
+#
 # 尚未收錄（之後依開發階段補上）：
-#   GPIO 排針 J13、FMC-LPC J1、DDR2、SPI/BPI Flash、IIC EEPROM、Ethernet PHY、狀態 LED
+#   GPIO 排針 J13、FMC-LPC 其餘腳位、DDR2、SPI/BPI Flash、IIC EEPROM、Ethernet PHY、狀態 LED
 
 board:
   id: xilinx_sp601
@@ -69,3 +71,28 @@ peripherals:
       rx_to_fpga: K14
       rts_from_fpga: U10
       cts_to_fpga: T5
+
+  # ---- FMC-LPC (J1) 擴充子板：七段顯示器（自製，非 SP601 原生硬體）----
+  # 腳位依 FMC LA 線的 SP601 對應（排針第 1 排接 4 位數，第 1–2 排接 4 顆 1 位數）。
+  # 共陽極：段腳 (a–g, dp) 為 0 時亮；掃描線為 0 時選到該位數。
+  - id: seg7_scan
+    type: seven_segment
+    label: "4 位數七段顯示器（掃描式）"
+    segment_active_high: false
+    digit_active_high: false
+    segments: { a: V15, b: U15, c: V12, d: T12, e: V11, f: U11, g: V8, dp: U8 }
+    digits:                 # 由左到右
+      - { label: DIG0, pin: V4 }
+      - { label: DIG1, pin: T4 }
+      - { label: DIG2, pin: P7 }
+      - { label: DIG3, pin: N6 }
+
+  - id: seg7_static
+    type: seven_segment
+    label: "1 位數七段顯示器 ×4"
+    segment_active_high: false
+    digits:                 # 由左到右；每顆各自 8 支腳，不掃描
+      - { label: HEX0, segments: { a: F9,  b: G9,  c: A12, d: B12, e: E8,  f: E7,  g: A16, dp: B16 } }
+      - { label: HEX1, segments: { a: A15, b: C15, c: N9,  d: M10, e: V6,  f: T6,  g: N8,  dp: M8 } }
+      - { label: HEX2, segments: { a: N11, b: M11, c: T7,  d: R7,  e: P8,  f: N7,  g: A7,  dp: C7 } }
+      - { label: HEX3, segments: { a: C6,  b: D6,  c: E11, d: F11, e: A13, f: C13, g: C9,  dp: D9 } }

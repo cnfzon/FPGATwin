@@ -79,6 +79,78 @@ function renderLeds(board) {
   }
 }
 
+// 7-segment displays: one SVG per digit; segment order a b c d e f g dp (as in board.yaml)
+const SVG_NS = "http://www.w3.org/2000/svg";
+const SEG_SHAPES = [
+  "14,5 46,5 51,10 46,15 14,15 9,10",      // a
+  "52,13 57,18 57,42 52,47 47,42 47,18",   // b
+  "52,53 57,58 57,82 52,87 47,82 47,58",   // c
+  "14,85 46,85 51,90 46,95 14,95 9,90",    // d
+  "8,53 13,58 13,82 8,87 3,82 3,58",       // e
+  "8,13 13,18 13,42 8,47 3,42 3,18",       // f
+  "14,45 46,45 51,50 46,55 14,55 9,50",    // g
+];
+const seg7Displays = []; // { id, pins, el, digits: [[segment elements]] }
+
+function svg(tag, attrs = {}) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  return node;
+}
+
+function renderSeg7(board) {
+  const box = $("seg7");
+  const displays = (board.peripherals || []).filter((p) => p.type === "seven_segment");
+  $("seg7-card").hidden = displays.length === 0;
+  for (const per of displays) {
+    const shared = per.segments || {};
+    const pins = [...Object.values(shared)];
+    const digits = [];
+    const panel = el("div", { class: "seg7-panel" });
+    const labels = el("div", { class: "seg7-labels" });
+    for (const d of per.digits || []) {
+      const segPins = d.segments || shared;
+      pins.push(...Object.values(d.segments || {}), ...(d.pin ? [d.pin] : []));
+      const s = svg("svg", { viewBox: "0 0 74 100", class: "seg7-digit", role: "img",
+        "aria-label": d.label });
+      const segs = SEG_SHAPES.map((pts) => s.appendChild(svg("polygon", { points: pts, class: "seg" })));
+      segs.push(s.appendChild(svg("circle", { cx: 66, cy: 90, r: 5, class: "seg" })));
+      digits.push(segs);
+      panel.append(s);
+      const title = d.pin ? `${d.label}：掃描線 ${d.pin}` : `${d.label}：a–dp = ${Object.values(segPins).join(" ")}`;
+      labels.append(el("span", { title }, d.label, ...(d.pin ? [el("br"), el("span", { class: "pin" }, d.pin)] : [])));
+    }
+    const node = el("div", { class: "seg7-disp" },
+      el("div", { class: "seg7-title" }, per.label || per.id), panel, labels);
+    if (per.segments) {
+      node.append(el("div", { class: "pin seg7-pins" },
+        `a–dp：${["a", "b", "c", "d", "e", "f", "g", "dp"].map((k) => shared[k] || "-").join(" ")}`));
+    }
+    box.append(node);
+    seg7Displays.push({ id: per.id, pins, el: node, digits });
+  }
+}
+
+function markSeg7(connected) {
+  for (const d of seg7Displays) {
+    const nc = !d.pins.some((p) => connected.has(p));
+    d.el.classList.toggle("nc", nc);
+    if (nc) d.el.title = "這個顯示器的腳位都沒有連接到設計";
+    else d.el.removeAttribute("title");
+  }
+}
+
+function seg7Update(levels) {
+  for (const d of seg7Displays) {
+    const disp = (levels || {})[d.id];
+    d.digits.forEach((segs, k) => segs.forEach((seg, i) => {
+      const v = disp && disp[k] ? disp[k][i] : 0;
+      seg.style.setProperty("--l", v);
+      seg.classList.toggle("lit", v > 0);
+    }));
+  }
+}
+
 function renderSwitches(board) {
   const box = $("switches");
   for (const it of items(board, "dip_switch")) {
@@ -172,6 +244,8 @@ function applySnapshot(s) {
     if (!first) refreshEngine(); // the design was swapped (here or in another tab)
   }
   uartUpdate(s);
+  waveUpdate(s);
+  seg7Update(s.seg7);
   for (const [pin, v] of Object.entries(s.pins)) {
     const ref = pinEls.get(pin);
     if (!ref) continue;
@@ -221,7 +295,9 @@ function applyEngine(engine) {
   clockHz = engine.clock_hz;
   for (const li of $("clocks").children) li.classList.toggle("active", li.dataset.clock === engine.clock);
   markUnconnected(new Set(engine.connected || []));
+  markSeg7(new Set(engine.connected || []));
   uartConfigure(engine);
+  waveConfigure(engine);
 }
 
 // ---------------------------------------------------------------- UART terminal
@@ -364,6 +440,100 @@ function setupUart() {
     uartPost({ data }).then(() => { input.value = ""; })
       .catch((err) => alert(`送出失敗：${err.message}`));
   });
+}
+
+// ---------------------------------------------------------------- waveform capture
+
+const wave = { id: null };
+
+function fmtSize(bytes) {
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+  if (bytes >= 1e3) return `${(bytes / 1e3).toFixed(0)} KB`;
+  return `${bytes} B`;
+}
+
+function waveConfigure(engine) {
+  $("wave-on").hidden = !engine.wave;
+  $("wave-off").hidden = !!engine.wave;
+  $("wave-off").textContent = engine.name === "demo"
+    ? "Demo 引擎無法擷取波形。載入自己的設計即可使用。"
+    : "目前的引擎不支援波形擷取。";
+  wave.id = null;
+  waveShow({ state: "idle" }, 0);
+}
+
+function waveStatus(kind, text) {
+  const st = $("wave-status");
+  st.className = `wave-status${kind ? ` ${kind}` : ""}`;
+  st.textContent = text;
+}
+
+function waveShow(w, simPs) {
+  const rec = w.state === "recording";
+  $("wave-start").hidden = rec;
+  $("wave-stop").hidden = !rec;
+  $("wave-ms").disabled = rec;
+  $("wave-progress").hidden = !rec;
+  $("wave-download").hidden = w.state !== "done";
+  if (rec) {
+    const done = Math.max(0, Math.min(simPs - w.start_ps, w.length_ps));
+    $("wave-progress").value = done / w.length_ps;
+    waveStatus("", `擷取中… ${fmtTime(done)} / ${fmtTime(w.length_ps)}`);
+  } else if (w.state === "done") {
+    wave.id = w.id;
+    waveStatus("ok", `已完成：${fmtTime(w.start_ps)} – ${fmtTime(w.end_ps)}，${fmtSize(w.size)}`);
+  } else if (w.state === "error") {
+    waveStatus("err", `無法擷取：${w.message || "未知錯誤"}`);
+  } else {
+    waveStatus("", "");
+  }
+}
+
+function waveUpdate(s) {
+  if (s.wave && !$("wave-on").hidden) waveShow(s.wave, s.sim_time_ps);
+}
+
+async function waveDownload() {
+  const btn = $("wave-download");
+  btn.disabled = true;
+  try {
+    const res = await fetch(`/api/wave/${wave.id}.vcd`, { headers: { "X-FPGATwin-Token": TOKEN } });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "")?.[1]
+      || "wave.vcd";
+    const url = URL.createObjectURL(await res.blob());
+    const a = el("a", { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (err) {
+    waveStatus("err", `下載失敗：${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function setupWave() {
+  const send = async (body) => {
+    const res = await post("/api/wave", body);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data.wave;
+  };
+  $("wave-start").addEventListener("click", () => {
+    send({ action: "start", ms: Number($("wave-ms").value) })
+      .then((w) => waveShow(w, w.start_ps))
+      .catch((err) => waveStatus("err", `無法擷取：${err.message}`));
+  });
+  $("wave-stop").addEventListener("click", () => {
+    send({ action: "stop" }).then((w) => waveShow(w, 0))
+      .catch((err) => waveStatus("err", `無法停止：${err.message}`));
+  });
+  $("wave-download").addEventListener("click", waveDownload);
 }
 
 async function refreshEngine() {
@@ -519,12 +689,14 @@ async function main() {
   $("board-part").textContent = `${info.fpga.part}`;
 
   renderLeds(board);
+  renderSeg7(board);
   renderSwitches(board);
   renderButtons(board);
   renderClocks(board);
   applyEngine(engine);
   setupDesignPanel(canLoad);
   setupUart();
+  setupWave();
   connect();
 }
 
