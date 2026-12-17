@@ -37,6 +37,63 @@
 
 double sc_time_stamp() { return 0; }  // legacy hook still referenced by verilated.cpp
 
+// ---- fast evaluation ---------------------------------------------------------------------
+// top->eval() wraps the scheduling regions in per-call bookkeeping (a mutex in the garbage
+// deleter, the thread message queue) that costs ~3x the evaluation of a small design. On the
+// clock-edge hot path we run the same region loop as VerilatedEvalLoop::evalImpl directly.
+// The build enables this only after checking the generated model has exactly these entry
+// points and no work in evalBegin/evalEnd besides that bookkeeping (no classes, no threads).
+// A loop that will not settle falls back to top->eval(), which reports it the usual way.
+#define FPGATWIN_FAST_EVAL @FAST_EVAL@
+#if FPGATWIN_FAST_EVAL
+#include "@CLASS@___024root.h"
+void @CLASS@___024root___eval_sample(@CLASS@___024root* vlSelf);
+bool @CLASS@___024root___eval_ico(@CLASS@___024root* vlSelf, CData firstIteration);
+bool @CLASS@___024root___eval_act(@CLASS@___024root* vlSelf);
+bool @CLASS@___024root___eval_inact(@CLASS@___024root* vlSelf);
+bool @CLASS@___024root___eval_nba(@CLASS@___024root* vlSelf);
+bool @CLASS@___024root___eval_obs(@CLASS@___024root* vlSelf);
+bool @CLASS@___024root___eval_react(@CLASS@___024root* vlSelf);
+void @CLASS@___024root___eval_postponed(@CLASS@___024root* vlSelf);
+
+static bool fast_eval_regions(@CLASS@___024root* r) {
+    const unsigned limit = 10000;  // Verilator's default --converge-limit
+    @CLASS@___024root___eval_sample(r);
+    unsigned n = 0;
+    for (bool first = true; @CLASS@___024root___eval_ico(r, first); first = false)
+        if (++n > limit) return false;
+    unsigned react = 0, obs = 0, nba = 0, inact = 0, act = 0;
+    do {
+        if (++react > limit) return false;
+        do {
+            if (++obs > limit) return false;
+            do {
+                if (++nba > limit) return false;
+                do {
+                    if (++inact > limit) return false;
+                    act = 0;
+                    do {
+                        if (++act > limit) return false;
+                    } while (@CLASS@___024root___eval_act(r));
+                } while (@CLASS@___024root___eval_inact(r));
+                inact = 0;
+            } while (@CLASS@___024root___eval_nba(r));
+            nba = 0;
+        } while (@CLASS@___024root___eval_obs(r));
+        obs = 0;
+    } while (@CLASS@___024root___eval_react(r));
+    @CLASS@___024root___eval_postponed(r);
+    return true;
+}
+#endif
+
+static inline void fast_eval(@CLASS@* top) {
+#if FPGATWIN_FAST_EVAL
+    if (fast_eval_regions(top->rootp)) return;
+#endif
+    top->eval();
+}
+
 typedef unsigned __int128 u128;
 static const uint64_t PS = 1000000000000ULL;
 static const uint64_t NEVER = ~0ULL;
@@ -447,7 +504,8 @@ int main(int argc, char** argv) {
                         drive_clock(top.get(), i, c.level ^ (c.inverted ? 1 : 0));
                     }
                 }
-                top->eval();
+                if (wave.on) top->eval();  // keeps the trace's activity flag up to date
+                else fast_eval(top.get());
                 seg7_poll(top.get(), now);
                 if (wave.on) {
                     wave_dump(now);
