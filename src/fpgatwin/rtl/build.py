@@ -40,7 +40,7 @@ _VERILATOR_FLAGS = ["--trace"] if _TRACE else []
 # changing it rebuilds instead of silently reusing old binaries.
 _MODEL_OPT = ["-O2"]
 # Bump when the build commands change in a way the other key parts do not capture.
-_BUILD_RECIPE = "3"
+_BUILD_RECIPE = "4"
 
 
 class BuildError(RuntimeError):
@@ -212,6 +212,27 @@ def _gen_harness(mapping: Mapping, header: str) -> str:
         f" uarts[{i}].rx_port = {u.rx[0] if u.rx else -1}; uarts[{i}].rx_bit = {u.rx[1] if u.rx else 0};"
         for i, u in enumerate(mapping.uarts)
     )
+    # 7-segment slots: (display, digit, segment) in mapping order; ports are read into seg7_val
+    seg7_ports: list[int] = []
+
+    def seg7_ref(ref: tuple[int, int] | None, missing: int) -> tuple[int, int]:
+        if ref is None:
+            return missing, 0
+        if ref[0] not in seg7_ports:
+            seg7_ports.append(ref[0])
+        return seg7_ports.index(ref[0]), ref[1]
+
+    seg7_slots = []
+    for disp in mapping.seg7:
+        for k, digit in enumerate(disp.segs):
+            dv, db = seg7_ref(disp.sel[k], -2) if disp.scanned else (-1, 0)
+            for ref in digit:
+                sv, sb = seg7_ref(ref, -1)
+                seg7_slots.append(f"{{{sv}, {sb}, {dv}, {db}, {int(disp.segment_active_high)}, "
+                                  f"{int(disp.digit_active_high)}}}")
+    seg7_reads = "\n".join(
+        f"    v[{j}] = (uint64_t)top->{ports[pi].name};" for j, pi in enumerate(seg7_ports)
+    )
     tpl = resources.files("fpgatwin.rtl").joinpath("harness.cpp.in").read_text(encoding="utf-8")
     return (
         tpl.replace("@HEADER@", header)
@@ -225,6 +246,10 @@ def _gen_harness(mapping: Mapping, header: str) -> str:
         .replace("@OUTPUT_READS@", output_reads)
         .replace("@NUARTS@", str(len(mapping.uarts)))
         .replace("@UART_INIT@", uart_init)
+        .replace("@NSEG7SLOTS@", str(len(seg7_slots)))
+        .replace("@NSEG7PORTS@", str(len(seg7_ports)))
+        .replace("@SEG7_SLOTS@", ", ".join(seg7_slots))
+        .replace("@SEG7_READS@", seg7_reads)
     )
 
 

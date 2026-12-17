@@ -68,11 +68,16 @@ class VerilatorEngine:
         self._uart_base = [0] * len(mp.uarts)  # seq of _uart_log[i][0]
         self._uart_errors = [0] * len(mp.uarts)
         self._uart_baud = [DEFAULT_BAUD] * len(mp.uarts)
+        # 7-segment displays: lit level per [digit][segment], 0..1 (scan duty normalised)
+        self._seg7 = mp.seg7
+        self._seg7_levels = [[[0.0] * 8 for _ in d.segs] for d in mp.seg7]
         self._wave: dict[str, Any] = {"state": "idle"}
         self._wave_files: dict[str, Path] = {}
         self.info = {
             "top": result.top,
             "wave": True,
+            "seg7": [{"id": d.id, "label": d.label, "digits": d.digit_labels,
+                      "scanned": d.scanned} for d in mp.seg7],
             "connected": self.connected_pins,
             "uarts": [{"id": u.id, "label": u.label, "tx": u.tx is not None,
                        "rx": u.rx is not None, "baud": DEFAULT_BAUD} for u in mp.uarts],
@@ -155,9 +160,11 @@ class VerilatorEngine:
             try:
                 self._send(f"r {ps}\n")
                 reply = self._read_reply()
-                while reply is not None and reply[:1] in (b"U", b"W"):
+                while reply is not None and reply[:1] in (b"U", b"W", b"S"):
                     if reply.startswith(b"U"):
                         self._on_uart(reply)
+                    elif reply.startswith(b"S"):
+                        self._on_seg7(reply)
                     else:
                         self._on_wave(reply)
                     reply = self._read_reply()
@@ -238,6 +245,26 @@ class VerilatorEngine:
                 self._send(f"b {i} {baud}\n")
             except OSError:
                 self._fail("simulation process exited")
+
+    # ---- 7-segment displays -------------------------------------------------------
+    def _on_seg7(self, reply: bytes) -> None:
+        try:
+            raw = bytes.fromhex(reply[2:].decode())
+        except ValueError:
+            return
+        levels, i = [], 0
+        for disp in self._seg7:
+            # a scanned digit is lit at most 1/N of the time; show that as full brightness,
+            # like the eye does. Quantised so tiny jitter does not resend every snapshot.
+            gain = len(disp.segs) if disp.scanned else 1
+            digits = []
+            for _ in disp.segs:
+                digits.append([round(min(1.0, b / 255 * gain) * 20) / 20 for b in raw[i:i + 8]])
+                i += 8
+            levels.append(digits)
+        if i == len(raw):
+            with self._state_lock:
+                self._seg7_levels = levels
 
     # ---- waveform recording -------------------------------------------------------
     def wave_start(self, ms: float) -> dict[str, Any]:
@@ -328,6 +355,7 @@ class VerilatorEngine:
                                "errors": self._uart_errors[i], "baud": self._uart_baud[i]}
                          for i, uid in enumerate(self._uart_ids)},
                 "wave": dict(self._wave),
+                "seg7": {d.id: self._seg7_levels[k] for k, d in enumerate(self._seg7)},
             }
 
     def close(self) -> None:
@@ -346,7 +374,13 @@ class VerilatorEngine:
 
 def _prune_waves(wdir: Path, keep: int) -> None:
     """Delete all but the newest *keep* recordings (files still open elsewhere are skipped)."""
-    files = sorted(wdir.glob("wave-*.vcd"), key=lambda f: f.stat().st_mtime, reverse=True)
+    def age(f: Path) -> tuple[int, int]:
+        # files written within one timer tick share an mtime: break ties by the sequence
+        # number in the name (wave-<pid>-<n>.vcd), which grows within a process
+        tail = f.stem.rsplit("-", 1)[-1]
+        return f.stat().st_mtime_ns, int(tail) if tail.isdigit() else 0
+
+    files = sorted(wdir.glob("wave-*.vcd"), key=age, reverse=True)
     for f in files[keep:]:
         try:
             f.unlink()
