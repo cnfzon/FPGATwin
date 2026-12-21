@@ -4,7 +4,7 @@
 
 *A digital twin for FPGA development boards — simulate your RTL together with its pin constraints on a virtual board (LEDs, 7-segment displays, switches, buttons, UART) on your PC, no hardware required.*
 
-> ⚠️ **狀態：Alpha（0.0.1）**：SP601 上的行為級 RTL、LED / 開關 / 按鈕 / UART 已可使用，介面與格式仍可能變動。
+> ⚠️ **狀態：Alpha（0.1.0）**：SP601 上的行為級 RTL、LED / 開關 / 按鈕 / UART、FMC 擴充子板上的七段顯示器、波形擷取已可使用，介面與格式仍可能變動。
 
 ## 特色
 
