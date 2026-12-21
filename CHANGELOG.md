@@ -2,6 +2,12 @@
 
 格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)，版本號依 [語意化版本](https://semver.org/lang/zh-TW/)。1.0 之前介面與檔案格式仍可能變動。
 
+## [Unreleased]
+
+### 新增
+
+- **練習題**（`exercises/`，只有題目與約束檔、不附解答）：入門的按鈕計數器（`sp601_led_counter`）、中階的七段顯示器計時器（`sp601_seg7_timer`）、進階的 UART 指令控制台（`sp601_uart_console`）
+
 ## [0.1.0] - 2026-12-21
 
 第一個公開版本（Alpha）。
@@ -28,4 +34,5 @@
 - 需要 Verilator 5 與 g++，建議用 `environment.yml` 建立 conda 環境；只用 `pip install` 不會安裝工具鏈
 - 主要在 Windows 上開發與測試
 
+[Unreleased]: https://github.com/min4604/FPGATwin/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/min4604/FPGATwin/releases/tag/v0.1.0
