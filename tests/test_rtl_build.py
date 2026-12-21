@@ -196,6 +196,20 @@ def test_display_and_finish(tmp_path):
         eng.close()
 
 
+def test_verilator_override_may_name_verilator_bin(monkeypatch):
+    """FPGATWIN_VERILATOR=verilator_bin(.exe) works although that binary has no --getenv."""
+    from fpgatwin.rtl.toolchain import find_toolchain
+
+    binary = Path((TOOLCHAIN.verilator_build or TOOLCHAIN.verilator)[0])
+    if not binary.stem.startswith("verilator_bin"):
+        pytest.skip(f"no verilator_bin executable found (have {binary})")
+    monkeypatch.setenv("FPGATWIN_VERILATOR", str(binary))
+    monkeypatch.delenv("VERILATOR_ROOT", raising=False)
+    tc = find_toolchain()
+    assert tc.root.resolve() == TOOLCHAIN.root.resolve()
+    assert Path(tc.verilator_build[0]).name == binary.name
+
+
 def test_fast_eval_is_used_and_guarded(built, tmp_path):
     """The harness skips top->eval()'s bookkeeping only for models it has checked."""
     from fpgatwin.rtl.build import PREFIX, _fast_eval_ok

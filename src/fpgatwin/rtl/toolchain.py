@@ -111,12 +111,15 @@ def find_toolchain() -> Toolchain:
     cxx = _find_cxx(env)
 
     root_out = _capture([*verilator, "--getenv", "VERILATOR_ROOT"], env)
-    root = None
-    for line in reversed(root_out.splitlines()):  # wrappers may print noise first
-        cand = Path(line.strip())
-        if line.strip() and (cand / "include" / "verilated.h").is_file():
-            root = cand
-            break
+    # wrappers may print noise first; verilator_bin itself has no --getenv (e.g. when
+    # FPGATWIN_VERILATOR points at verilator_bin.exe), so also try VERILATOR_ROOT and the
+    # usual install layouts next to the executable
+    exe_dir = Path(verilator[-1]).resolve().parent
+    candidates = [Path(line.strip()) for line in reversed(root_out.splitlines()) if line.strip()]
+    if os.environ.get("VERILATOR_ROOT"):
+        candidates.append(Path(os.environ["VERILATOR_ROOT"]))
+    candidates += [exe_dir.parent, exe_dir.parent / "share" / "verilator"]
+    root = next((c for c in candidates if (c / "include" / "verilated.h").is_file()), None)
     if root is None:
         raise ToolchainError(f"cannot determine VERILATOR_ROOT (got: {root_out.strip()!r})")
 
