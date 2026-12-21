@@ -45,6 +45,14 @@ fpgatwin ui --rtl examples/sp601_uart_echo --ucf examples/sp601_uart_echo/uart_e
 | `examples/sp601_uart_echo` | UART 歡迎訊息 + 回傳（115200 8N1） |
 | `examples/sp601_seg7` | 每 0.1 秒加一：4 位數掃描式顯示十進位（SSS.T），4 顆 1 位數顯示十六進位 |
 
+練習題放在 `exercises/`（只有題目與約束檔，不附解答）：
+
+| 練習題 | 內容 |
+| :--- | :--- |
+| `exercises/sp601_led_counter` | 入門：按鈕計數器，用按鈕加減 LED 上的數字、開關打開後每秒自動加一 |
+| `exercises/sp601_seg7_timer` | 中階：七段顯示器計時器，用按鈕設定時間（掃描式顯示），倒數或正數（1 位數顯示），長按重置 |
+| `exercises/sp601_uart_console` | 進階：UART 指令控制台，用指令控制 LED、查詢開關、回報按鈕 |
+
 ## 專案結構
 
 ```text
@@ -60,6 +68,7 @@ src/fpgatwin/
 └── runtime/                # 保留給之後的 C++ 周邊模型（harness 目前在 rtl/）
 docs/                       # 補充文件（例如擴充子板腳位）
 examples/                   # 範例 RTL + 約束檔
+exercises/                  # 練習題（題目 + 約束檔）
 tests/                      # pytest 測試
 ```
 
