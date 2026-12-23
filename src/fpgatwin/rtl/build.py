@@ -88,17 +88,35 @@ def _tool_path(path: Path, what: str) -> str:
     return p
 
 
+def _can_list(directory: Path) -> bool:
+    """Whether Verilator can list *directory*.
+
+    It lists the folder of every source file, and on Windows it crashes (0xC0000409) if any
+    name in there, even an unrelated file, does not exist in the system code page.
+    """
+    if not IS_WINDOWS:
+        return True
+    try:
+        for f in directory.iterdir():
+            f.name.encode("mbcs")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _tool_sources(sources: list[Path], bdir: Path) -> tuple[list[str], list[str]]:
     """Return (source args, include dirs) usable on the tool command line.
 
-    If a source directory has no ASCII form (non-ASCII path, no 8.3 names), its HDL files are
-    copied into the build directory so Verilator can read them.
+    If a source directory has no ASCII form (non-ASCII path, no 8.3 names) or Verilator cannot
+    list it, its HDL files are copied into the build directory so Verilator can read them.
     """
     dirs = sorted({s.parent for s in sources})
     dir_map: dict[Path, str] = {}
+    staged: set[Path] = set()
     for i, d in enumerate(dirs):
         nd = native_path(d)
-        if nd is None:
+        if nd is None or not _can_list(d):
+            staged.add(d)
             stage = bdir / "stage" / f"d{i}"
             stage.mkdir(parents=True, exist_ok=True)
             for f in d.iterdir():
@@ -107,7 +125,12 @@ def _tool_sources(sources: list[Path], bdir: Path) -> tuple[list[str], list[str]
             nd = _tool_path(stage, "build")
         dir_map[d] = nd
     srcs = []
-    for s in sources:
+    for i, s in enumerate(sources):
+        if not s.name.isascii() and s.parent in staged:
+            copy = Path(dir_map[s.parent]) / f"_src{i}{s.suffix}"
+            shutil.copy2(s, copy)
+            srcs.append(str(copy))
+            continue
         if not s.name.isascii() and native_path(s) is None:
             raise BuildError(f"RTL file name must be ASCII on this system: {s.name}")
         base = dir_map[s.parent]
