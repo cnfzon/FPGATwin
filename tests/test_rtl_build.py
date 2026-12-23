@@ -386,6 +386,25 @@ TB = ("module tb;\n"
       "  blinky dut(.USER_CLOCK(clk), .CPU_RESET(1'b0), .GPIO_SWITCH(4'd0), .GPIO_LED(led));\n"
       "endmodule\n")
 TB_WITH_DELAYS = "`timescale 1ns/1ps\n" + TB.replace("  blinky", "  always #18.5 clk = ~clk;\n  blinky")
+# --no-timing rejects these (NOTIMING), not just the # delays
+TB_WITH_EVENTS = TB_WITH_DELAYS.replace("endmodule\n", (
+    "  initial begin\n"
+    "    @(posedge clk);\n"
+    "    wait (led == 4'd0);\n"
+    "    fork\n"
+    "      #10;\n"
+    "      @(posedge clk);\n"
+    "    join\n"
+    "    $finish;\n"
+    "  end\n"
+    "endmodule\n"))
+# Verilator makes one copy of blinky per CNT_BITS value
+TB_TWO_PARAMS = ("module tb;\n"
+                 "  reg clk = 0;\n"
+                 "  wire [3:0] a, b;\n"
+                 "  blinky #(.CNT_BITS(8)) d8(.USER_CLOCK(clk), .CPU_RESET(1'b0), .GPIO_SWITCH(4'd0), .GPIO_LED(a));\n"
+                 "  blinky #(.CNT_BITS(6)) d6(.USER_CLOCK(clk), .CPU_RESET(1'b0), .GPIO_SWITCH(4'd0), .GPIO_LED(b));\n"
+                 "endmodule\n")
 
 
 def _blinky_with(tmp_path, tb_source):
@@ -395,7 +414,8 @@ def _blinky_with(tmp_path, tb_source):
     return [tmp_path / "blinky.v", tmp_path / "tb.v"], tmp_path / "blinky.ucf"
 
 
-@pytest.mark.parametrize("tb_source", [TB, TB_WITH_DELAYS], ids=["plain", "delays"])
+@pytest.mark.parametrize("tb_source", [TB, TB_WITH_DELAYS, TB_WITH_EVENTS, TB_TWO_PARAMS],
+                         ids=["plain", "delays", "events-wait-fork", "two-params"])
 def test_testbench_next_to_design_is_not_the_top(tmp_path, tb_source):
     """Without --top, the module matching the constraints is built, not the testbench above it."""
     from fpgatwin.rtl.build import build
@@ -432,13 +452,35 @@ def test_timing_error_without_top_gives_hint(tmp_path):
     assert "NEEDTIMINGOPT" in exc.value.log
 
 
-def test_pick_top_ties():
+def test_wrapper_is_the_top_even_if_its_core_matches_more(tmp_path):
+    """top exposes only USER_CLOCK and GPIO_LED; the blinky inside matches every net but is not the top."""
+    from fpgatwin.rtl.build import build
+
+    for name in ("blinky.v", "blinky.ucf"):
+        shutil.copy(EXAMPLE / name, tmp_path / name)
+    (tmp_path / "top.v").write_text(
+        "module top(input wire USER_CLOCK, output wire [3:0] GPIO_LED);\n"
+        "  blinky core(.USER_CLOCK(USER_CLOCK), .CPU_RESET(1'b0), .GPIO_SWITCH(4'd0), .GPIO_LED(GPIO_LED));\n"
+        "endmodule\n", encoding="utf-8")
+    result = build(load_board("xilinx_sp601"), [tmp_path / "blinky.v", tmp_path / "top.v"],
+                   tmp_path / "blinky.ucf", toolchain=TOOLCHAIN)
+    assert result.top == "top"
+    assert [c.clock for c in result.mapping.clocks] == ["USER_CLOCK"]
+    assert sorted(result.mapping.connected_pins) == sorted(LEDS)
+
+
+def test_pick_top_compares_level_before_matched_nets():
     from fpgatwin.constraints.ucf import parse_ucf_text
     from fpgatwin.rtl.build import _pick_top
 
     ucf = parse_ucf_text('NET "clk" LOC = "V10";\nNET "led" LOC = "E13";\n')
-    wrapper_over_core = [("core", 2, {"clk", "led"}), ("top", 1, {"clk", "led"})]
-    assert _pick_top(wrapper_over_core, ucf) == "top"
+    # a wrapper wins over its core even when the core matches more nets
+    assert _pick_top([("core", 2, {"clk", "led"}), ("top", 1, {"clk"})], ucf) == "top"
+    # a module matching nothing is not a candidate, however high it is
+    assert _pick_top([("tb", 1, set()), ("dut", 2, {"clk", "led"})], ucf) == "dut"
+    # same level: more matched nets wins
+    assert _pick_top([("a", 1, {"clk"}), ("b", 1, {"clk", "led"})], ucf) == "b"
+    # same level and same matches: undecided
     assert _pick_top([("a", 1, {"clk", "led"}), ("b", 1, {"clk", "led"})], ucf) is None
     assert _pick_top([("tb", 1, set())], ucf) is None
 

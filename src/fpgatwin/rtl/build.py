@@ -41,7 +41,7 @@ _VERILATOR_FLAGS = ["--trace"] if _TRACE else []
 # changing it rebuilds instead of silently reusing old binaries.
 _MODEL_OPT = ["-O2"]
 # Bump when the build commands change in a way the other key parts do not capture.
-_BUILD_RECIPE = "6"
+_BUILD_RECIPE = "7"
 
 
 class BuildError(RuntimeError):
@@ -175,13 +175,15 @@ def _module_ports(tc: Toolchain, args: list[str], bdir: Path) -> list[tuple[str,
     """Every module in the sources as (name, hierarchy level, port names), read from Verilator's
     JSON tree. None if Verilator cannot produce it (syntax error, a version without --json-only).
 
-    Delays are ignored here (--no-timing) so a testbench with ``#`` delays does not stop the
-    pass; this only reads the module structure.
+    The pass runs with --timing so a testbench with ``#`` delays, ``@(...)``, ``wait`` or ``fork``
+    does not stop it (--no-timing rejects the last three); it only reads the module structure.
+    Verilator emits one copy per parameter set (``dut__C8``, ``dut__C6``); these are merged under
+    the source name, keeping the highest level and every port name.
     """
     probe = bdir / "probe"
     shutil.rmtree(probe, ignore_errors=True)
     probe.mkdir(parents=True)
-    cmd = [*(tc.verilator_build or tc.verilator), "--json-only", "--no-timing", "-Wno-fatal",
+    cmd = [*(tc.verilator_build or tc.verilator), "--json-only", "--timing", "-Wno-fatal",
            "--prefix", PREFIX, "--Mdir", str(probe), *args]
     try:
         proc = subprocess.run(cmd, cwd=bdir, env=tc.env, capture_output=True, check=False)
@@ -193,31 +195,37 @@ def _module_ports(tc: Toolchain, args: list[str], bdir: Path) -> list[tuple[str,
         return None
     finally:
         shutil.rmtree(probe, ignore_errors=True)
-    modules = []
+    modules: dict[str, tuple[int, set[str]]] = {}
     for mod in tree.get("modulesp") or []:
         if not isinstance(mod, dict) or mod.get("type") != "MODULE":
             continue
+        name = str(mod.get("origName") or mod.get("name"))
+        level = int(mod.get("level") or 0)
         ports = {
             str(v.get("origName") or v.get("name"))
             for v in mod.get("stmtsp") or []
             if isinstance(v, dict) and v.get("type") == "VAR" and v.get("direction", "NONE") != "NONE"
         }
-        modules.append((str(mod.get("origName") or mod.get("name")), int(mod.get("level") or 0), ports))
-    return modules
+        if name in modules:
+            seen_level, seen_ports = modules[name]
+            level, ports = min(level, seen_level), ports | seen_ports
+        modules[name] = (level, ports)
+    return [(name, level, ports) for name, (level, ports) in modules.items()]
 
 
 def _pick_top(modules: list[tuple[str, int, set[str]]], ucf: UcfResult) -> str | None:
-    """The module whose ports match the most constrained UCF nets.
+    """The highest module in the hierarchy whose ports match at least one constrained UCF net.
 
-    A tie goes to the module higher in the hierarchy (a wrapper over a core with the same ports);
-    a tie at the same level, or no match at all, returns None and Verilator decides as before.
+    Hierarchy comes first, so a wrapper is chosen over a core that matches more nets than the
+    wrapper exposes; matched nets only decide between modules at the same level. A tie in both,
+    or no match at all, returns None and Verilator decides as before.
     """
     nets = [n.port for n in ucf.nets.values() if n.loc]
     scored = sorted(
-        ((sum(n in ports for n in nets), -level, name) for name, level, ports in modules),
+        ((-level, sum(n in ports for n in nets), name) for name, level, ports in modules),
         reverse=True,
     )
-    scored = [s for s in scored if s[0] > 0]
+    scored = [s for s in scored if s[1] > 0]
     if not scored or (len(scored) > 1 and scored[1][:2] == scored[0][:2]):
         return None
     return scored[0][2]
