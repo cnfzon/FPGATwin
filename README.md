@@ -145,6 +145,7 @@ FPGATwin 直接呼叫 `verilator_bin` 與 g++，不經過 Verilator 的 Makefile
 | `-std=gnu++17` | conda-forge g++ 16 預設 C++20 時，`std::string` 會連結失敗 |
 | `-static` 靜態連結 | 動態連結 `libstdc++-6.dll` 時執行會 segfault |
 | 非 ASCII 路徑改用 8.3 短路徑，無短路徑時複製到建置目錄 | Verilator 與 MinGW g++ 只能用系統字碼頁開檔 |
+| 資料夾內有系統字碼頁無法表示的檔名時，把 HDL 檔複製到建置目錄 | Verilator 會列出原始檔所在的資料夾，遇到這種檔名（例如英文版 Windows 上的中文檔名）會直接崩潰 |
 
 ## 限制
 

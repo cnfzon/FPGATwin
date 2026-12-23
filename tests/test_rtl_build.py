@@ -107,6 +107,22 @@ def test_path_with_spaces_and_cjk(tmp_path, dirname):
     assert result.exe.is_file()
 
 
+@pytest.mark.parametrize("rtl_name", ["blinky.v", "ملف 設計.v"])
+def test_names_outside_the_system_code_page(tmp_path, rtl_name):
+    """Verilator crashes on Windows when a source folder holds a name the code page lacks.
+
+    Arabic and Chinese together are in no legacy code page, so this fails on any locale.
+    """
+    from fpgatwin.rtl.build import build
+
+    shutil.copy(EXAMPLE / "blinky.v", tmp_path / rtl_name)
+    ucf = tmp_path / "ملف 腳位.ucf"
+    shutil.copy(EXAMPLE / "blinky.ucf", ucf)
+    result = build(load_board("xilinx_sp601"), [tmp_path / rtl_name], ucf, toolchain=TOOLCHAIN)
+    assert result.top == "blinky"
+    assert not result.mapping.warnings
+
+
 def test_non_ascii_dir_without_short_names_is_staged(tmp_path, monkeypatch):
     """Simulate a volume with 8.3 names disabled: sources get copied into the build dir."""
     import fpgatwin.rtl.build as b
