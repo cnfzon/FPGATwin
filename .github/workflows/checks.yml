@@ -1,18 +1,18 @@
-# 功能自動檢查：只有會影響系統運作的檔案變動時才執行（純文件修改不會觸發）
+# 功能自動檢查：只有會影響系統運作的檔案變動時才編譯與測試。
+# 每個 PR 都會觸發，純文件修改只跑「變動範圍」與「總結檢查」；分支保護規則只需要求「總結檢查」通過。
 name: 功能檢查
 
 on:
   pull_request:
-    paths: &system_paths
+  push:
+    branches: [main]
+    paths: # 與下面 changes 的清單一致
       - "src/**"
       - "tests/**"
       - "examples/**"
       - "pyproject.toml"
       - "environment.yml"
       - ".github/workflows/checks.yml"
-  push:
-    branches: [main]
-    paths: *system_paths
   workflow_dispatch:
 
 permissions:
@@ -23,9 +23,31 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: 變動範圍
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      system: ${{ steps.diff.outputs.system }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # PR 的 HEAD 是合併結果，HEAD^1 是目標分支
+      - name: 是否動到系統檔案
+        id: diff
+        run: |
+          system=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet HEAD^1 HEAD -- \
+              src tests examples pyproject.toml environment.yml .github/workflows/checks.yml; then
+            system=false
+          fi
+          echo "system=$system" | tee -a "$GITHUB_OUTPUT"
+
   # 安裝成一般套件（非 editable），確認支援的 Python 版本與打包內容；不含需要 Verilator 的測試
   package:
     name: 套件與程式風格（Python ${{ matrix.python }}）
+    needs: changes
+    if: needs.changes.outputs.system == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -47,6 +69,8 @@ jobs:
   # 完整工具鏈：真的用 Verilator 編譯並模擬
   simulation:
     name: 編譯與模擬（${{ matrix.os }}）
+    needs: changes
+    if: needs.changes.outputs.system == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -76,3 +100,25 @@ jobs:
               exit 1
             fi
           done
+
+  # 一定會執行並回報結果；沒動到系統檔案時，上面兩項略過才算通過
+  summary:
+    name: 總結檢查
+    needs: [changes, package, simulation]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 確認各項結果
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          SYSTEM: ${{ needs.changes.outputs.system }}
+          PACKAGE: ${{ needs.package.result }}
+          SIMULATION: ${{ needs.simulation.result }}
+        run: |
+          echo "changes=$CHANGES system=$SYSTEM package=$PACKAGE simulation=$SIMULATION"
+          case "$CHANGES/$SYSTEM/$PACKAGE/$SIMULATION" in
+            success/true/success/success) echo "全部通過" ;;
+            success/false/skipped/skipped) echo "沒有動到系統檔案，不需要編譯與測試" ;;
+            *) echo "::error::有檢查未通過"; exit 1 ;;
+          esac
