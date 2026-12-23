@@ -1,0 +1,78 @@
+# 功能自動檢查：只有會影響系統運作的檔案變動時才執行（純文件修改不會觸發）
+name: 功能檢查
+
+on:
+  pull_request:
+    paths: &system_paths
+      - "src/**"
+      - "tests/**"
+      - "examples/**"
+      - "pyproject.toml"
+      - "environment.yml"
+      - ".github/workflows/checks.yml"
+  push:
+    branches: [main]
+    paths: *system_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # 安裝成一般套件（非 editable），確認支援的 Python 版本與打包內容；不含需要 Verilator 的測試
+  package:
+    name: 套件與程式風格（Python ${{ matrix.python }}）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: 安裝套件
+        run: python -m pip install ".[dev]"
+      - name: 程式風格
+        run: ruff check .
+      - name: 測試
+        run: python -m pytest -rs
+
+  # 完整工具鏈：真的用 Verilator 編譯並模擬
+  simulation:
+    name: 編譯與模擬（${{ matrix.os }}）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash -el -o pipefail {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+        with:
+          environment-file: environment.yml
+      # 找不到工具鏈時 pytest 只會略過模擬測試、仍顯示通過，所以先確認
+      - name: 確認工具鏈
+        run: python -c "from fpgatwin.rtl.toolchain import find_toolchain as f; t = f(); print(t.version, t.cxx)"
+      - name: 測試
+        run: python -m pytest -rs --durations=10
+      - name: 編譯所有範例
+        run: |
+          for dir in examples/*/; do
+            fpgatwin build --rtl "$dir" --ucf "$dir"*.ucf | tee build.txt
+            # 腳位沒接上時 fpgatwin build 只會警告，這裡視為失敗
+            if grep -q "^  warning:" build.txt; then
+              echo "::error::$dir 有腳位對應警告"
+              exit 1
+            fi
+          done
